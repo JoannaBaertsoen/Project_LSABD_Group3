@@ -96,8 +96,323 @@ saveRDS(
 # Select samples
 
 
-#next part: divide the data
-#step 1: divide the data in the into the 3 different diseases
+
+
+
+
+
+
+
+
+
+#next part: powerpoint step 4 => machine learning 
+#step 1: loading the needed packages
+install.packages(c("caret", "rpart", "randomForest"))
+library(caret)
+library(rpart)
+library(randomForest)
+library(tidyverse)
+set.seed(42)
+# Create results folder if it does not exist
+dir.create("results", showWarnings = FALSE)
+
+#step 2: loading the data 
+obj <- readRDS("processed/preprocessed.rds")
+expr <- obj$expr
+meta <- obj$meta
+stopifnot(identical(colnames(expr), rownames(meta)))
+table(meta$brain_region)
+
+#step3: splitting the donorsamples
+# it is important to keep the multiple brain regions of 1 person together while testing
+donor_info <- meta %>%
+  distinct(donor_id, diagnosis)
+stopifnot(nrow(donor_info) == n_distinct(meta$donor_id))
+
+set.seed(42)
+train_index <- createDataPartition(
+  y = donor_info$diagnosis,
+  p = 0.80,
+  list = FALSE
+)
+
+train_donors <- donor_info$donor_id[train_index]
+train_samples <- rownames(meta)[meta$donor_id %in% train_donors]
+test_samples  <- rownames(meta)[!meta$donor_id %in% train_donors]
+
+length(train_samples)   
+length(test_samples)    
+
+
+
+#step 4: select genexpression
+# Training data
+train_x <- t(expr[, train_samples, drop = FALSE])
+
+# Test data
+test_x <- t(expr[, test_samples, drop = FALSE])
+
+# Select the 100 most variable genes
+gene_variance <- apply(train_x, 2, var)
+
+gene_variance <- gene_variance[
+  is.finite(gene_variance)
+]
+
+top_genes <- names(
+  sort(gene_variance, decreasing = TRUE)
+)[1:min(100, length(gene_variance))]
+
+# Keep only selected genes
+train_x <- train_x[, top_genes, drop = FALSE]
+test_x <- test_x[, top_genes, drop = FALSE]
+
+# Add brain_region as outcome variable
+train_data <- data.frame(
+  brain_region = meta[train_samples, "brain_region"],
+  train_x,
+  check.names = FALSE
+)
+
+test_data <- data.frame(
+  brain_region = meta[test_samples, "brain_region"],
+  test_x,
+  check.names = FALSE
+)
+
+# Make sure brain_region has the same factor levels
+train_data$brain_region <- factor(
+  train_data$brain_region,
+  levels = levels(meta$brain_region)
+)
+
+test_data$brain_region <- factor(
+  test_data$brain_region,
+  levels = levels(meta$brain_region)
+)
+
+# Check distribution
+table(train_data$brain_region)
+table(test_data$brain_region)
+
+
+
+#step 5: model 1: decision tree
+# Train decision tree
+tree_model <- rpart(
+  brain_region ~ .,
+  data = train_data,
+  method = "class",
+  control = rpart.control(
+    cp = 0.01,
+    minsplit = 10
+  )
+)
+
+# Inspect model
+print(tree_model)
+printcp(tree_model)
+
+# Predict brain_region in test data
+tree_predictions <- predict(
+  tree_model,
+  newdata = test_data,
+  type = "class"
+)
+
+# Evaluate model
+tree_results <- confusionMatrix(
+  tree_predictions,
+  test_data$brain_region
+)
+
+tree_results
+#visualize the decision tree
+install.packages("rpart.plot")
+library(rpart.plot)
+png("results/decision_tree.png",
+    width = 2000, height = 1500, res = 200)
+
+rpart.plot(tree_model,
+           type = 2,
+           extra = 104,
+           fallen.leaves = TRUE,
+           main = "Decision Tree for Diagnosis Prediction")
+
+dev.off()
+
+#step 6: model 2: random forest
+# Train Random Forest
+rf_model <- randomForest(
+  brain_region ~ .,
+  data = train_data,
+  ntree = 500,
+  importance = TRUE
+)
+
+# Inspect model
+print(rf_model)
+
+# Predict brain_region in test data
+rf_predictions <- predict(
+  rf_model,
+  newdata = test_data,
+  type = "class"
+)
+
+# Evaluate model
+rf_results <- confusionMatrix(
+  rf_predictions,
+  test_data$brain_region
+)
+
+rf_results
+#visualizing the most important genes
+# Plot variable importance
+varImpPlot(
+  rf_model,
+  n.var = 15,
+  main = "Top 15 Most Important Genes"
+)
+
+
+#step 7: comparing the two models 
+# Accuracy
+tree_accuracy <- tree_results$overall["Accuracy"]
+rf_accuracy <- rf_results$overall["Accuracy"]
+
+# Balanced accuracy
+tree_balanced <- mean(
+  tree_results$byClass[, "Balanced Accuracy"],
+  na.rm = TRUE
+)
+
+rf_balanced <- mean(
+  rf_results$byClass[, "Balanced Accuracy"],
+  na.rm = TRUE
+)
+
+# Comparison table
+comparison <- data.frame(
+  Model = c("Decision Tree", "Random Forest"),
+  Accuracy = c(tree_accuracy, rf_accuracy),
+  Balanced_Accuracy = c(tree_balanced, rf_balanced)
+)
+
+print(comparison)
+
+
+#step 8: visualisation
+#A. Confusion matrix van Random Forest
+confusion_df <- as.data.frame(
+  rf_results$table
+)
+
+ggplot(
+  confusion_df,
+  aes(
+    x = Reference,
+    y = Prediction,
+    fill = Freq
+  )
+) +
+  geom_tile(color = "white") +
+  geom_text(aes(label = Freq), size = 5) +
+  scale_fill_gradient(low = "white", high = "steelblue") +
+  labs(
+    title = "Random Forest - Brain Region Confusion Matrix",
+    x = "Actual brain region",
+    y = "Predicted brain region"
+  ) +
+  theme_minimal()
+
+#B. Most important genes due to Random Forest
+varImpPlot(
+  rf_model,
+  n.var = 15,
+  main = "Top 15 important genes"
+)
+
+#C. comparison of the 2
+comparison_long <- comparison %>%
+  pivot_longer(
+    cols = c(Accuracy, Balanced_Accuracy),
+    names_to = "Metric",
+    values_to = "Value"
+  )
+
+ggplot(
+  comparison_long,
+  aes(x = Model, y = Value, fill = Metric)
+) +
+  geom_col(position = "dodge") +
+  labs(
+    title = "Comparison of classification models",
+    x = "Model",
+    y = "Performance"
+  ) +
+  theme_minimal()
+
+
+#step9: save the data
+# Save models
+saveRDS(tree_model, "results/decision_tree.rds")
+saveRDS(rf_model, "results/random_forest.rds")
+
+# Save comparison
+write.csv(
+  comparison,
+  "results/model_comparison.csv",
+  row.names = FALSE
+)
+
+# Save variable importance
+importance_genes <- as.data.frame(
+  importance(rf_model)
+)
+
+importance_genes$gene_id <- rownames(importance_genes)
+
+write.csv(
+  importance_genes,
+  "results/gene_importance.csv",
+  row.names = FALSE
+)
+
+#step10: inspect modelparameters and discuss the results 
+#testing the parameters of the decision tree
+print(tree_model)
+printcp(tree_model)
+plotcp(tree_model)
+tree_model$variable.importance
+sort(
+  tree_model$variable.importance,
+  decreasing = TRUE
+)
+
+
+
+#testing the parameters of the random forest
+print(rf_model)
+importance(rf_model)
+importance_values <- importance(rf_model)
+
+
+importance_values[
+  order(importance_values[, "MeanDecreaseAccuracy"],
+        decreasing = TRUE),
+]
+varImpPlot(
+  rf_model,
+  n.var = 15,
+  main = "Top 15 Most Important Genes"
+)
+print(rf_results)
+
+
+#compare decision tree and random forest
+print(comparison)
+
 
 
 
