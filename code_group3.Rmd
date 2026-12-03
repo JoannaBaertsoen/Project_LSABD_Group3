@@ -69,14 +69,38 @@ dim(logcpm)
 
 #step 10: qualitycontrol: looking for outliers, checking librarysize
 barplot(y$samples$lib.size/1e6, las = 2, ylab = "Library size (miljoen)")
-boxplot(logcmp, las = 2, outline = FALSE)
+boxplot(logcpm, las = 2, outline = FALSE)
 plotMDS(y, col = as.numeric(meta$brain_region), pch = 16)
 legend("topright", legend = levels(meta$brain_region), col = 1:3, pch = 16)
 
+#step11: save the preprocessed data to do further analyses
+dir.create("processed", showWarnings = FALSE)
+stopifnot(identical(colnames(logcpm), rownames(meta)))
+
+saveRDS(
+  list(
+    expr = logcpm,
+    meta = meta
+  ),
+  "processed/preprocessed.rds"
+)
+#file name of the preprocessed data: preprocessed.rds
+
+#next part: powerpoint step 2 = perform a statistical test on the data and draw a conclusion 
+#we make a multivariable test 
+
+
+#next part: powerpoint step 3
+#step 1: performing a statistical test: we are going to perform a test on the control vs the Major depression in the AnCg
+# => we have to divide the data and filter out the data from Major depression
+# Select samples
+
+
+#next part: divide the data
+#step 1: divide the data in the into the 3 different diseases
 
 
 
 
 
 
-#next part = splitting the data in the different psychiatric diseases and in the different affected brainregions
