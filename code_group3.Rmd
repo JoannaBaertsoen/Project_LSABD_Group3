@@ -14,13 +14,13 @@ library(edgeR)
 
 
 #step 2: counts => matrix: gene_id as rowname so that the matrix only has numbers in it
-counts <- read.csv("GSE80655_counts (1).csv")
+counts <- read.csv("GSE80655_counts (6).csv")
 rownames(counts) <- counts$gene_id
 counts$gene_id <- NULL
 counts <- as.matrix(counts)
 
 #step 3: aligning counts and metadata: so that they have the same collums 
-meta <- read.csv("GSE80655_metadata (1).csv")
+meta <- read.csv("GSE80655_metadata (6).csv")
 all(colnames(counts) == meta$description)
 rownames(meta) <- meta$description
 meta <- meta[colnames(counts), ]
@@ -52,26 +52,96 @@ meta$donor_id <- factor(meta$donor_id)
 str(meta)
 
 #step 8: remove genes with a very low expression level
-sum(rowSums(counts) == 0)
-y <- DGEList(counts = counts, group = meta$diagnosis)
-keep <- filterByExpr(y, group = meta$diagnosis)
+if (!requireNamespace("BiocManager", quietly = TRUE)) {
+  install.packages("BiocManager")
+}
+
+BiocManager::install("edgeR")
+
+library(edgeR)
+edgeR::DGEList
+y <- edgeR::DGEList(counts = counts, group = meta$diagnosis)
+keep <- edgeR::filterByExpr(y, group = meta$diagnosis)
 table(keep)
 y <- y[keep, , keep.lib.sizes = FALSE]
 #after this 33914 genes were removed, we have 23991 genes left 
 
 #step 9: normalisation, a lot of genes have a different range of reads (11,7 - 73,2 million)
 #we can not compare them properly => we have to normalize the samples
+# Boxplot before normalization
+logcpm_before <- cpm(y,
+                     log = TRUE,
+                     prior.count = 2,
+                     normalized.lib.sizes = FALSE)
+
+png("Boxplot_before_normalization.png",
+    width = 2000, height = 1200, res = 300)
+
+par(mar = c(8, 4, 4, 2))
+
+boxplot(logcpm_before,
+        las = 2,
+        outline = FALSE,
+        col = "lightblue",
+        main = "Gene expression before normalization",
+        xlab = "",
+        ylab = "Log2 CPM")
+
+mtext("Samples", side = 1, line = 6)
+
+dev.off()
+        
 library(edgeR)
 y <- normLibSizes(y)
 logcpm <- cpm(y, log = TRUE, prior.count = 2)
 View(logcpm)
 dim(logcpm)
+#boxplot after normalisation
+png("Boxplot_after_normalization.png",
+    width = 2000,
+    height = 1200,
+    res = 300)
+
+par(mar = c(8, 4, 4, 2))
+
+boxplot(logcpm,
+        las = 2,
+        outline = FALSE,
+        col = "lightgreen",
+        main = "Gene expression after normalization",
+        xlab = "",
+        ylab = "Log2 CPM")
+
+mtext("Samples", side = 1, line = 6)
+
+dev.off()
+
 
 #step 10: qualitycontrol: looking for outliers, checking librarysize
 barplot(y$samples$lib.size/1e6, las = 2, ylab = "Library size (miljoen)")
 boxplot(logcpm, las = 2, outline = FALSE)
 plotMDS(y, col = as.numeric(meta$brain_region), pch = 16)
-legend("topright", legend = levels(meta$brain_region), col = 1:3, pch = 16)
+# Create colours based on brain region
+colours <- ifelse(meta$brain_region == "AnCg", "green",
+           ifelse(meta$brain_region == "DLPFC", "blue",
+           ifelse(meta$brain_region == "nAcc", "orange", "purple")))
+
+# Make space on the right for the legend
+par(mar = c(5, 4, 4, 8), xpd = TRUE)
+
+# Create MDS plot
+plotMDS(y, col = colours, pch = 16)
+
+# Add legend
+legend("topright",
+       inset = c(-0.35, 0),
+       legend = c("AnCg", "DLPFC", "nAcc"),
+       col = c("green", "blue", "orange"),
+       pch = 16,
+       bty = "n")
+
+# Reset graphical parameters
+par(mar = c(5, 4, 4, 2), xpd = FALSE)
 
 #step11: save the preprocessed data to do further analyses
 dir.create("processed", showWarnings = FALSE)
@@ -198,6 +268,25 @@ table(test_data$brain_region)
 
 
 #step 5: model 1: decision tree
+if (!requireNamespace("BiocManager", quietly = TRUE)) {
+  install.packages("BiocManager")
+}
+
+BiocManager::install("org.Hs.eg.db", force = TRUE)
+
+library(org.Hs.eg.db)
+library(AnnotationDbi)
+
+gene_mapping <- AnnotationDbi::select(
+  org.Hs.eg.db,
+  keys = gsub("\\..*$", "", rownames(logcpm)),
+  columns = "SYMBOL",
+  keytype = "ENSEMBL"
+)
+
+head(gene_mapping)
+
+
 # Train decision tree
 tree_model <- rpart(
   brain_region ~ .,
@@ -228,16 +317,29 @@ tree_results <- confusionMatrix(
 
 tree_results
 #visualize the decision tree
-install.packages("rpart.plot")
-library(rpart.plot)
-png("results/decision_tree.png",
+# Create a copy of the decision tree
+tree_model_named <- tree_model
+
+# Match ENSG identifiers with gene symbols
+idx <- match(
+  tree_model_named$frame$var,
+  gene_mapping$ENSEMBL
+)
+
+valid <- !is.na(idx) & !is.na(gene_mapping$SYMBOL[idx])
+
+# Replace ENSG identifiers with gene names
+tree_model_named$frame$var[valid] <- gene_mapping$SYMBOL[idx[valid]]
+
+# Save the decision tree with gene names
+png("results/decision_tree_named.png",
     width = 2000, height = 1500, res = 200)
 
-rpart.plot(tree_model,
+rpart.plot(tree_model_named,
            type = 2,
            extra = 104,
            fallen.leaves = TRUE,
-           main = "Decision Tree for Diagnosis Prediction")
+           main = "Decision Tree for Brain Region Prediction")
 
 dev.off()
 
@@ -275,6 +377,31 @@ varImpPlot(
   main = "Top 15 Most Important Genes"
 )
 
+# Extract gene IDs from the Random Forest model
+gene_ids <- rownames(importance(rf_model))
+
+# Match Ensembl IDs with gene symbols
+idx <- match(
+  gsub("\\..*$", "", gene_ids),
+  gene_mapping$ENSEMBL
+)
+
+# Convert ENSG IDs to gene names
+gene_symbols <- gene_mapping$SYMBOL[idx]
+
+# Keep original ENSG ID if no symbol is available
+gene_symbols[is.na(gene_symbols) | gene_symbols == ""] <-
+  gene_ids[is.na(gene_symbols) | gene_symbols == ""]
+
+# Replace rownames in the importance matrix
+rownames(rf_model$importance) <- gene_symbols
+
+# Plot with gene names
+varImpPlot(
+  rf_model,
+  n.var = 15,
+  main = "Top 15 Most Important Genes"
+)
 
 #step 7: comparing the two models 
 # Accuracy
@@ -390,6 +517,20 @@ sort(
   decreasing = TRUE
 )
 
+# Tabel 1: algemene prestaties
+tree_results$overall[c("Accuracy","AccuracyLower","AccuracyUpper","AccuracyNull","Kappa")]
+rf_results$overall[c("Accuracy","AccuracyLower","AccuracyUpper","AccuracyNull","Kappa")]
+
+# Tabel 2: prestaties per regio
+round(tree_results$byClass[, c("Sensitivity","Specificity","Pos Pred Value",
+                               "Neg Pred Value","Balanced Accuracy")], 3)
+round(rf_results$byClass[, c("Sensitivity","Specificity","Pos Pred Value",
+                             "Neg Pred Value","Balanced Accuracy")], 3)
+
+# Tabel 3: modelparameters
+printcp(tree_model)                          # relatieve fout en xerror
+rf_model$mtry                                # gebruikte mtry
+rf_model$err.rate[rf_model$ntree, "OOB"]     # OOB-fout van de random forest
 
 
 #testing the parameters of the random forest
