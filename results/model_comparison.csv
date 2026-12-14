@@ -1,0 +1,6 @@
+"Model","Features","Accuracy","CI_Lower","CI_Upper","Kappa","Balanced_Accuracy"
+"Multinomial LR (100 genes)",100,0.935,0.821,0.986,0.902,0.953
+"Multinomial LR (10 genes)",10,0.848,0.711,0.937,0.772,0.887
+"Decision Tree (100 genes)",100,0.935,0.821,0.986,0.902,0.953
+"Random Forest (100 genes)",100,0.957,0.852,0.995,0.935,0.968
+"Random Forest (10 genes)",10,0.826,0.686,0.922,0.739,0.87

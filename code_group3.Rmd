@@ -1,200 +1,607 @@
 ---
 title: "code_group3"
-output: html_document
-date: "2026-12-02"
+author: "Joanna Baertsoen, Hanna Coppens, Amber Meersschaut"
+date: "2026-12-14"
+output:
+  html_document:
+    theme: paper
+    highlight: tango
+    code_folding: show
+    toc: true
+    number_sections: false
+    toc_float: true
+    toc_depth: 3
 ---
 
-#step 1: load the needed packages
-if (!requireNamespace("BiocManager", quietly = TRUE)) {
-  install.packages("BiocManager")
-}
+# Part 1: Explore, preprocess and quality-control the data
 
-BiocManager::install("edgeR")
+## 1.1 Data exploration
+
+### 1.1.1 Load the needed packages
+
+```{r, message=FALSE, warning=FALSE}
+library(ggplot2)
+library(pheatmap)
 library(edgeR)
+library(limma)
+library(car)
+library(dplyr)
+library(tidyr)
+library(caret)
+library(rpart)
+library(rpart.plot)
+library(randomForest)
+library(nnet)
+library(org.Hs.eg.db)
+library(AnnotationDbi)
 
+set.seed(42)
+```
 
-#step 2: counts => matrix: gene_id as rowname so that the matrix only has numbers in it
-counts <- read.csv("GSE80655_counts (6).csv")
+### 1.1.2 Import the count matrix and metadata
+
+```{r}
+# Read the data
+counts <- read.csv("data/GSE80655_counts.csv")
+meta <- read.csv("data/GSE80655_metadata.csv")
+
+# Use gene IDs as row names and remove the gene_id column
 rownames(counts) <- counts$gene_id
 counts$gene_id <- NULL
 counts <- as.matrix(counts)
 
-#step 3: aligning counts and metadata: so that they have the same collums 
-meta <- read.csv("GSE80655_metadata (6).csv")
-all(colnames(counts) == meta$description)
+# Check the dimensions of both datasets
+dim(counts)
+dim(meta)
+```
+
+The count matrix contains 57905 genes and 281 samples. The metadata contains information for the same 281 samples.
+
+### 1.1.3 Check and align the samples
+
+```{r}
+# Check whether all count matrix sample IDs are present in the metadata
+all(colnames(counts) %in% meta$description)
+
+# Set sample IDs as row names of the metadata
 rownames(meta) <- meta$description
+
+# Reorder metadata to match the count matrix
 meta <- meta[colnames(counts), ]
 
-#step 4: check the data for missing values 
+# Confirm that the sample order now matches
+stopifnot(all(colnames(counts) == rownames(meta)))
+```
+
+The metadata is reordered to match the count matrix, ensuring that each sample is linked to the correct metadata.
+
+### 1.1.4 Check for missing values
+
+```{r}
+# Check missing values in the count matrix and metadata
 sum(is.na(counts))
 colSums(is.na(meta))
-#tells us that there are 3 missing values => more specific in the collum of brain_pH, so we have to 
-#identify these missing values with the following code:
+
+# Identify samples with missing brain pH values
 meta[is.na(meta$brain_pH), c("description", "brain_region", "diagnosis", "donor_id")]
+```
 
-#step 5: the solution for the missing values: imputate with the median 
-meta$brain_pH[is.na(meta$brain_pH)] <- median(meta$brain_pH, na.rm = TRUE)
+No missing values are present in the count matrix. Three missing values occur in `brain_pH`, all from the same donor. Their missingness mechanism cannot be determined from the available data. No imputation or sample removal is performed; the missing values will be considered when defining the research question and selecting variables for further analysis.
 
-#step 6: check for duplicates in the data
-sum(duplicated(rownames(counts)))
-sum(duplicated(colnames(counts)))
-sum(duplicated(meta$GSM))
-counts <- counts[!duplicated(rownames(counts)), ]
-table(table(meta$donor_id))
-#this tells us that there are no duplicates, but there are 7 people with 2 samples and 89 people with 3 samples
+### 1.1.5 Convert categorical variables to factors
 
-#step 7: cleaning the data and informing R about all the values 
-meta$diagnosis <- relevel(factor(meta$diagnosis), ref = "Control")
+```{r}
+# Convert categorical variables to factors
+meta$diagnosis <- factor(meta$diagnosis)
+meta$diagnosis <- relevel(meta$diagnosis, ref = "Control")
 meta$brain_region <- factor(meta$brain_region)
 meta$sex <- factor(meta$sex)
 meta$ethnicity <- factor(meta$ethnicity)
 meta$donor_id <- factor(meta$donor_id)
+
+# Check the variable types
 str(meta)
+```
 
-#step 8: remove genes with a very low expression level
-if (!requireNamespace("BiocManager", quietly = TRUE)) {
-  install.packages("BiocManager")
-}
+Categorical metadata variables are converted to factors. Control is set as the reference level for diagnosis for possible later comparisons.
 
-BiocManager::install("edgeR")
+### 1.1.6 Explore the metadata
 
-library(edgeR)
-edgeR::DGEList
-y <- edgeR::DGEList(counts = counts, group = meta$diagnosis)
-keep <- edgeR::filterByExpr(y, group = meta$diagnosis)
+```{r}
+# Frequency tables for categorical variables
+table(meta$diagnosis)
+table(meta$brain_region)
+table(meta$sex)
+table(meta$ethnicity)
+
+# Descriptive statistics for continuous variables
+summary(meta$age)
+summary(meta$PMI)
+summary(meta$brain_pH)
+```
+
+The diagnosis groups and brain regions are relatively balanced. The dataset contains more male than female samples, and most samples are recorded as Caucasian.
+
+```{r, fig.width=8, fig.height=5}
+# Barplots of categorical variables
+barplot(table(meta$diagnosis), cex.names = 0.8, ylab = "Number of samples",
+        main = "Samples per diagnosis")
+barplot(table(meta$brain_region), ylab = "Number of samples",
+        main = "Samples per brain region")
+barplot(table(meta$sex), ylab = "Number of samples",
+        main = "Samples per sex")
+barplot(table(meta$ethnicity), ylab = "Number of samples",
+        main = "Samples per ethnicity")
+
+# Histograms of continuous variables
+par(mfrow = c(1, 3))
+hist(meta$age, main = "Distribution of age", xlab = "Age",
+     ylab = "Frequency")
+hist(meta$PMI, main = "Distribution of post-mortem interval", xlab = "PMI",
+     ylab = "Frequency")
+hist(meta$brain_pH, main = "Distribution of brain pH", xlab = "Brain pH",
+     ylab = "Frequency")
+par(mfrow = c(1, 1))
+```
+
+Barplots summarize the categorical variables, while histograms show the distributions of the continuous variables. Missing `brain_pH` values are omitted from its histogram.
+
+### 1.1.7 Check duplicate identifiers and donor structure
+
+```{r}
+# Check for duplicate gene and sample identifiers
+sum(duplicated(rownames(counts)))
+sum(duplicated(colnames(counts)))
+sum(duplicated(meta$description))
+
+# Count the number of unique donors and samples per donor
+nlevels(meta$donor_id)
+table(table(meta$donor_id))
+```
+
+Gene and sample identifiers are unique. The 281 samples originate from 96 donors, with some donors contributing samples from multiple brain regions. This repeated-measures structure should be considered in subsequent statistical analyses and data splitting.
+
+### 1.1.8 Explore the count data and library sizes
+
+```{r}
+# Check the count matrix
+sum(is.na(counts))
+sum(counts < 0)
+sum(counts %% 1 != 0)
+
+# Count genes with zero counts in all samples
+sum(rowSums(counts) == 0)
+
+# Calculate library sizes
+library_sizes <- colSums(counts)
+summary(library_sizes)
+
+# Visualize library sizes
+barplot(library_sizes / 1e6, las = 2, ylab = "Library size (million counts)",
+        main = "Library sizes per sample", cex.names = 0.5)
+```
+
+Raw RNA-seq counts should be non-negative integers. Library size represents the total number of counts per sample and reflects sequencing depth. Differences are accounted for during normalization; samples are not excluded based on library size alone.
+
+## 1.2 Data preprocessing
+
+### 1.2.1 Filter genes with low expression
+
+Genes with very low expression provide little information for downstream analyses. `filterByExpr()` is used to retain sufficiently expressed genes. Diagnosis and brain region are included in the filtering design to account for both biological factors when determining expression requirements.
+
+```{r}
+# Create a design matrix to guide expression filtering
+design_filter <- model.matrix(~ diagnosis + brain_region, data = meta)
+
+# Create a DGEList object
+y <- DGEList(counts = counts)
+
+# Identify genes with sufficient expression
+keep <- filterByExpr(y, design = design_filter)
 table(keep)
+
+# Retain genes that pass the expression filter
 y <- y[keep, , keep.lib.sizes = FALSE]
-#after this 33914 genes were removed, we have 23991 genes left 
 
-#step 9: normalisation, a lot of genes have a different range of reads (11,7 - 73,2 million)
-#we can not compare them properly => we have to normalize the samples
-# Boxplot before normalization
-logcpm_before <- cpm(y,
-                     log = TRUE,
-                     prior.count = 2,
-                     normalized.lib.sizes = FALSE)
+# Check the dimensions after filtering
+dim(y)
+```
 
-png("Boxplot_before_normalization.png",
-    width = 2000, height = 1200, res = 300)
+After filtering, 25086 genes remain. Filtering removes genes with insufficient expression, not individual low counts from otherwise retained genes.
 
-par(mar = c(8, 4, 4, 2))
+### 1.2.2 Normalize for library size
 
-boxplot(logcpm_before,
-        las = 2,
-        outline = FALSE,
-        col = "lightblue",
-        main = "Gene expression before normalization",
-        xlab = "",
-        ylab = "Log2 CPM")
+TMM (trimmed mean of M-values) normalization calculates sample-specific normalization factors to account for differences in sequencing depth and RNA composition.
 
-mtext("Samples", side = 1, line = 6)
+```{r}
+# Apply TMM normalization
+y <- normLibSizes(y, method = "TMM")
+```
 
-dev.off()
-        
-library(edgeR)
-y <- normLibSizes(y)
+### 1.2.3 Log transformation
+
+Normalized counts are transformed to log2 counts per million (logCPM) for exploratory visualization and downstream modeling. The prior count allows zero counts to be included in the transformation.
+
+```{r}
+# Calculate logCPM before TMM normalization for comparison
+logcpm_before <- cpm(y, log = TRUE, prior.count = 2, normalized.lib.sizes = FALSE)
+
+# Calculate logCPM after TMM normalization
 logcpm <- cpm(y, log = TRUE, prior.count = 2)
-View(logcpm)
-dim(logcpm)
-#boxplot after normalisation
-png("Boxplot_after_normalization.png",
-    width = 2000,
-    height = 1200,
-    res = 300)
 
-par(mar = c(8, 4, 4, 2))
+# Compare distributions before and after TMM normalization
+boxplot(logcpm_before, outline = FALSE, las = 2, cex.axis = 0.4,
+        main = "Before normalization", ylab = "log2 CPM")
+boxplot(logcpm, outline = FALSE, las = 2, cex.axis = 0.4,
+        main = "After normalization", ylab = "log2 CPM")
+```
 
-boxplot(logcpm,
-        las = 2,
-        outline = FALSE,
-        col = "lightgreen",
-        main = "Gene expression after normalization",
-        xlab = "",
-        ylab = "Log2 CPM")
+## 1.3 Quality control and visualization
 
-mtext("Samples", side = 1, line = 6)
+### 1.3.1 Principal component analysis (PCA)
 
-dev.off()
+PCA summarizes variation across genes into principal components, allowing samples to be visualized in two dimensions. The 500 most variable genes are selected for this analysis.
 
+```{r, fig.width=9, fig.height=6}
+# Select the 500 genes with the highest variance
+gene_variances <- apply(logcpm, 1, var)
+top_genes_pca <- names(sort(gene_variances, decreasing = TRUE))[1:500]
 
-#step 10: qualitycontrol: looking for outliers, checking librarysize
-barplot(y$samples$lib.size/1e6, las = 2, ylab = "Library size (miljoen)")
-boxplot(logcpm, las = 2, outline = FALSE)
-plotMDS(y, col = as.numeric(meta$brain_region), pch = 16)
-# Create colours based on brain region
-colours <- ifelse(meta$brain_region == "AnCg", "green",
-           ifelse(meta$brain_region == "DLPFC", "blue",
-           ifelse(meta$brain_region == "nAcc", "orange", "purple")))
+# Perform PCA on the selected genes
+pca <- prcomp(t(logcpm[top_genes_pca, ]), scale. = FALSE)
 
-# Make space on the right for the legend
-par(mar = c(5, 4, 4, 8), xpd = TRUE)
+# Calculate the percentage of variance explained
+pca_variance <- (pca$sdev^2) / sum(pca$sdev^2) * 100
 
-# Create MDS plot
-plotMDS(y, col = colours, pch = 16)
+# Prepare data for plotting
+pca_data <- data.frame(PC1 = pca$x[, 1], PC2 = pca$x[, 2],
+                       diagnosis = meta$diagnosis,
+                       brain_region = meta$brain_region)
 
-# Add legend
-legend("topright",
-       inset = c(-0.35, 0),
-       legend = c("AnCg", "DLPFC", "nAcc"),
-       col = c("green", "blue", "orange"),
-       pch = 16,
-       bty = "n")
+# Plot the first two principal components
+ggplot(pca_data, aes(x = PC1, y = PC2, colour = diagnosis, shape = brain_region)) +
+  geom_point(size = 2.5, alpha = 0.8) +
+  labs(title = "PCA coloured by diagnosis and brain region",
+       x = paste0("PC1 (", round(pca_variance[1], 1), "% variance)"),
+       y = paste0("PC2 (", round(pca_variance[2], 1), "% variance)"),
+       colour = "Diagnosis", shape = "Brain region") +
+  theme_bw() +
+  theme(legend.position = "right")
+```
 
-# Reset graphical parameters
-par(mar = c(5, 4, 4, 2), xpd = FALSE)
+PCA is unsupervised: diagnosis and brain region are not used to calculate the components, but are added to the plot to assess possible associations with sample clustering. `scale. = FALSE` is used because the logCPM values are already normalized, so no additional standardization is applied.
 
-#step11: save the preprocessed data to do further analyses
-dir.create("processed", showWarnings = FALSE)
+In the plot, PC1 mainly separates nAcc samples from the cortical regions (AnCg and DLPFC). PC2 separates samples into two groups that are not clearly explained by diagnosis or brain region. The same PCA is also coloured by sex to assess whether the separation along PC2 is associated with sex.
+
+```{r, fig.width=9, fig.height=6}
+# Same PCA, coloured by sex
+pca_data$sex <- meta$sex
+
+ggplot(pca_data, aes(x = PC1, y = PC2, colour = sex, shape = brain_region)) +
+  geom_point(size = 2.5, alpha = 0.8) +
+  labs(title = "PCA coloured by sex",
+       x = paste0("PC1 (", round(pca_variance[1], 1), "% variance)"),
+       y = paste0("PC2 (", round(pca_variance[2], 1), "% variance)"),
+       colour = "Sex", shape = "Brain region") +
+  theme_bw() +
+  theme(legend.position = "right")
+```
+
+The PCA shows a clear separation between female and male samples along PC2, which explains 8% of the variance. This indicates that sex is an important source of variation to consider in subsequent analyses.
+
+One DLPFC sample (PC1 of about 28 and PC2 of about -10) lies between the female and the male cluster in the PCA. Its metadata, library size and expression of sex-linked genes (four Y-chromosome genes and XIST, which were also among the most variable genes in the heatmap below) were inspected to investigate whether this could be related to a technical issue or a sample mislabelling.
+
+```{r}
+# Identify the sample between the female and male cluster in the PCA
+outlier <- rownames(pca$x)[pca$x[, 1] > 20 & pca$x[, 2] > -20 & pca$x[, 2] < -5]
+outlier
+
+# Inspect the sample metadata and library size
+meta[outlier, c("description", "brain_region", "diagnosis", "sex", "donor_id")]
+library_sizes[outlier]
+summary(library_sizes)
+
+# Sex-linked genes: mean of four Y-chromosome genes and XIST
+y_genes <- c("ENSG00000129824", "ENSG00000067048", "ENSG00000183878",
+             "ENSG00000012817")
+xist <- "ENSG00000229807"
+y_mean <- colMeans(logcpm[y_genes, ])
+xist_expr <- logcpm[xist, ]
+
+# Compare the sample with the median of each sex
+data.frame(
+  group = c(outlier, "median F", "median M"),
+  Y_genes = c(y_mean[outlier], tapply(y_mean, meta$sex, median)),
+  XIST = c(xist_expr[outlier], tapply(xist_expr, meta$sex, median))
+)
+```
+
+The sample is recorded as female and its XIST expression (7.4) is female-like, but its mean Y-gene expression (1.3) is clearly higher than that of the other female samples (median -3.9) and lower than that of the male samples (median 4.6). This intermediate Y-gene signal explains its position between the two clusters and could point to partial contamination with male-derived material or another technical artefact. Its library size (63.5 million counts) is within the range of the other samples (median 40.9 million), so there is no obvious sequencing problem. Because the recorded sex is supported by XIST and there is no strong evidence of a failed sample, the sample is retained but flagged. It is a DLPFC sample and therefore does not influence the AnCg analysis in Part 2.
+
+### 1.3.2 Heatmap of the 50 most variable genes
+
+A heatmap of the 50 most variable genes was generated. Row-wise scaling allows relative expression patterns to be compared between genes. Both genes and samples were hierarchically clustered, with annotations for diagnosis, brain region and sex.
+
+```{r, fig.width=12, fig.height=8}
+# Select the 50 genes with the highest variance
+gene_variances <- apply(logcpm, 1, var)
+top_genes_heatmap <- names(sort(gene_variances, decreasing = TRUE))[1:50]
+
+# Create the expression matrix
+heatmap_data <- logcpm[top_genes_heatmap, ]
+
+# Add sample annotations (sex added to check the second source of variation)
+annotation_col <- data.frame(Diagnosis = meta$diagnosis,
+                             Brain_region = meta$brain_region,
+                             Sex = meta$sex)
+rownames(annotation_col) <- rownames(meta)
+
+# Generate the heatmap
+pheatmap(heatmap_data,
+         scale = "row",
+         cluster_rows = TRUE,
+         cluster_cols = TRUE,
+         clustering_method = "ward.D2",
+         annotation_col = annotation_col,
+         show_rownames = TRUE,
+         show_colnames = FALSE,
+         fontsize_row = 7,
+         main = "Heatmap of the 50 most variable genes")
+```
+
+The heatmap shows distinct expression patterns across sample clusters. Clustering appears to be associated with brain region and sex, consistent with the PCA. No clear separation by diagnosis is visible. These observations are exploratory and do not demonstrate statistically significant group differences.
+
+# Part 2: Formulate and test your own research question
+
+## 2.1 Research question
+
+**Research question:** Is GFAP expression in the anterior cingulate cortex (AnCg) associated with age, independent of sex and post-mortem interval (PMI)?
+
+**Hypothesis:** After adjusting for sex and PMI, the age coefficient is different from zero (H0: the age coefficient is 0; H1: the age coefficient is not 0).
+
+**Model:** GFAP expression (log2 CPM, continuous) ~ age (continuous) + sex (binary) + PMI (continuous). This is a multivariable linear model: one outcome and three explanatory variables.
+
+**Why this question?**
+
+- Only AnCg is used: brain region was the main source of variation in the PCA, and within one region each donor has one sample, so the samples are independent (checked in 2.2.2).
+- Sex and PMI are included as adjustment variables: sex was a clear source of variation in the PCA, and PMI is a technical variable of post-mortem tissue. Brain pH is not included because of its three missing values (see 1.1.4).
+- Age is used instead of diagnosis, because diagnosis did not separate the samples in the PCA or heatmap. GFAP (an astrocyte marker) was chosen in advance because it is known to increase with age in brain tissue, and not by searching the data for a significant gene. Because only one gene and one hypothesis are tested, no multiple testing correction is needed.
+
+## 2.2 Data preparation
+
+### 2.2.1 Select the samples and the outcome
+
+```{r}
+# Select the AnCg samples
+ancg <- meta[meta$brain_region == "AnCg", ]
+ancg$donor_id <- droplevels(ancg$donor_id)
+ancg$sex <- droplevels(ancg$sex)
+
+# Add the outcome: logCPM of GFAP
+gene_id <- "ENSG00000131095"
+stopifnot(gene_id %in% rownames(logcpm))
+ancg$GFAP <- logcpm[gene_id, rownames(ancg)]
+```
+
+### 2.2.2 Check independence and sample size
+
+```{r}
+# Number of samples per donor (should be 1 for every donor)
+table(table(ancg$donor_id))
+
+# Sample size and sex distribution
+nrow(ancg)
+table(ancg$sex)
+```
+
+The AnCg subset contains 96 samples from 96 different donors, so the observations are independent and a linear model can be used. Women are fewer than men (20 versus 76), which is sufficient for adjustment, but the sex coefficient itself is estimated less precisely.
+
+## 2.3 Statistical analysis
+
+### 2.3.1 Crude association
+
+First, the association between age and GFAP expression is tested without adjustment.
+
+```{r}
+fit_crude <- lm(GFAP ~ age, data = ancg)
+summary(fit_crude)
+```
+
+### 2.3.2 Multivariable model
+
+The model is extended with sex and PMI (additive effects, no interaction) to estimate the adjusted effect of age.
+
+```{r}
+fit <- lm(GFAP ~ age + sex + PMI, data = ancg)
+anova(fit)
+summary(fit)
+confint(fit)
+```
+
+Age is significantly associated with GFAP expression in the multivariable model (p = 0.000162), whereas sex (p = 0.825) and PMI (p = 0.378) are not. The adjusted age coefficient (0.0246) is almost identical to the crude coefficient (0.0241), so sex and PMI do not change the age effect. The `anova()` table gives the same conclusion. The 95% confidence interval of the age coefficient (0.0122 to 0.0370) is the range of age effects that is compatible with the data. It does not include 0, which agrees with the significant p-value, and it shows how large the effect can be.
+
+### 2.3.3 Check the assumptions and collinearity
+
+```{r, fig.width=9, fig.height=8}
+# Assumptions of the linear model
+par(mfrow = c(2, 2))
+plot(fit)
+par(mfrow = c(1, 1))
+
+# Collinearity between the explanatory variables
+vif(fit)
+```
+
+The residuals versus fitted plot shows no strong pattern (only a slight curvature), and the scale-location plot is roughly flat, so linearity and equal variance are acceptable. The points in the Q-Q plot follow the diagonal with small deviations in the tails, so the residuals are approximately normal. No sample has a large influence in the leverage plot. All VIF values are close to 1, so there is no collinearity between age, sex and PMI.
+
+## 2.4 Visualization
+
+```{r, fig.width=8, fig.height=6, message=FALSE}
+ggplot(ancg, aes(x = age, y = GFAP)) +
+  geom_point(aes(colour = sex), size = 2.5, alpha = 0.8) +
+  geom_smooth(method = "lm", formula = y ~ x, colour = "black", se = TRUE) +
+  labs(title = "GFAP expression versus age in the anterior cingulate cortex",
+       x = "Age (years)", y = "GFAP expression (log2 CPM)", colour = "Sex") +
+  theme_bw()
+```
+
+The line shows the linear trend of GFAP expression with age (crude trend); the adjusted effect is given by the multivariable model.
+
+## 2.5 Conclusion
+
+In the AnCg (n = 96 donors), GFAP expression changed by 0.0246 log2 CPM per year of age (95% CI 0.0122 to 0.0370; p = 0.000162), adjusted for sex and PMI. This is 0.25 log2 CPM (a fold change of 1.19) per 10 years. The null hypothesis is rejected: age is significantly associated with GFAP expression, independent of sex and PMI. The adjusted R² of 0.12 means that the model explains about 12% of the variation in GFAP expression, so the age effect is real but modest.
+
+**Limitations:** This is an observational analysis of one gene in one brain region, so it shows association and not causation, and it cannot be generalized to other genes or regions. The number of women is small, residual confounding (for example by diagnosis, medication or RNA quality) cannot be excluded, and the model assumes a linear relation between age and GFAP.
+
+# Part 3: Multiple testing study
+
+## 3.1 Contrast and model
+
+**Contrast of interest:** Major Depression versus Control in the anterior cingulate cortex (AnCg), tested for every gene.
+
+**Model per gene:** log2 CPM expression ~ sex + age + PMI + diagnosis, fitted with limma. The contrast is the coefficient `diagnosisMajor Depression` (Control is the reference level): the difference in mean log2 CPM between Major Depression and Control, adjusted for sex, age and PMI. For each gene, H0 states that this difference is 0 and H1 that it is not 0.
+
+As in Part 2, only AnCg is used (one sample per donor, so the samples are independent) and the same adjustment variables are included. Brain pH is not added, to keep the model simple with a limited number of samples and consistent with Part 2. Because thousands of genes are tested at once, the p-values are corrected for multiple testing with the Benjamini-Hochberg (BH) method, which controls the false discovery rate (FDR) and is suited for exploratory analyses. The Bonferroni correction is shown for comparison.
+
+## 3.2 Data preparation
+
+### 3.2.1 Select the samples
+
+```{r}
+# AnCg samples of Control and Major Depression
+meta_dea <- meta[meta$brain_region == "AnCg" &
+                   meta$diagnosis %in% c("Control", "Major Depression"), ]
+meta_dea$diagnosis <- droplevels(meta_dea$diagnosis)   # Control stays the reference
+meta_dea$sex <- droplevels(meta_dea$sex)
+
+table(meta_dea$sex, meta_dea$diagnosis)
+```
+
+The subset contains 48 samples (24 Control and 24 Major Depression).
+
+### 3.2.2 Remove uninformative genes
+
+The filtered and TMM-normalized data of Part 1 are used. A second filter is applied within the selected samples, because a gene that is expressed in other brain regions can still be very low in AnCg. The criterion only depends on the expression level: `filterByExpr()` treats all samples as one group (`group = rep(1, ...)`), so the diagnosis labels are not used.
+
+```{r}
+y_dea <- y[, rownames(meta_dea)]
+
+keep_dea <- filterByExpr(y_dea, group = rep(1, ncol(y_dea)))
+y_dea <- y_dea[keep_dea, , keep.lib.sizes = FALSE]
+
+logcpm_dea <- cpm(y_dea, log = TRUE, prior.count = 2)
+n_genes <- nrow(logcpm_dea)
+```
+
+In total 19486 genes were tested.
+
+### 3.2.3 Design matrix
+
+```{r}
+design <- model.matrix(~ sex + age + PMI + diagnosis, data = meta_dea)
+colnames(design)
+```
+
+## 3.3 Differential expression analysis
+
+### 3.3.1 Fit the model per gene
+
+`lmFit()` fits the linear model to every gene and `eBayes()` applies empirical Bayes moderation of the variances, as in the lecture. For logCPM values of RNA-seq data the variance depends on the expression level, so `trend = TRUE` is used.
+
+```{r}
+fit_dea <- lmFit(logcpm_dea, design)
+fit_dea <- eBayes(fit_dea, trend = TRUE)
+
+# Number of down- and upregulated genes per coefficient (BH, FDR < 0.05)
+summary(decideTests(fit_dea))
+```
+
+Only the last column (`diagnosisMajor Depression`) is the contrast of interest. The other coefficients (sex, age and PMI) do show significant genes, so the analysis can detect effects when they are present.
+
+### 3.3.2 Multiple testing correction
+
+The results of all tested genes are extracted with BH-adjusted p-values (`adj.P.Val`, the FDR).
+
+```{r}
+results <- topTable(fit_dea, coef = "diagnosisMajor Depression", number = Inf,
+                    adjust.method = "BH", sort.by = "P")
+
+# Number of significant genes without and with multiple testing correction
+mt_table <- data.frame(
+  method = c("Uncorrected (p < 0.05)",
+             "Bonferroni (adjusted p < 0.05)",
+             "Benjamini-Hochberg (FDR < 0.05)"),
+  significant_genes = c(sum(results$P.Value < 0.05),
+                        sum(p.adjust(results$P.Value, method = "bonferroni") < 0.05),
+                        sum(results$adj.P.Val < 0.05))
+)
+mt_table
+```
+
+If none of the 19486 genes were truly differentially expressed, about 5% (974 genes) would still have p < 0.05 by chance, so the uncorrected p-values cannot be used to select genes. The Bonferroni correction (alpha divided by the number of tests) controls the probability of at least one false positive, but loses power. BH controls the expected proportion of false positives among the genes called significant, so the adjusted p-value (FDR) and not the raw p-value is used to select genes.
+
+### 3.3.3 Top genes
+
+```{r}
+head(results, 10)
+```
+
+## 3.4 Visualization
+
+A histogram of the uncorrected p-values shows whether there is an excess of small p-values. Without any true differences the p-values are uniformly distributed.
+
+```{r, fig.width=7, fig.height=5}
+hist(results$P.Value, breaks = 40, col = "steelblue", border = "white",
+     xlab = "p-value", main = "Distribution of p-values (uncorrected)")
+```
+
+The histogram shows a modest excess of small p-values compared with the otherwise flat distribution. This suggests that small differences may exist, but they are too small to be identified individually after correction.
+
+The volcano plot shows the log2 fold change against the significance of every gene. Genes with FDR < 0.05 are coloured red.
+
+```{r, fig.width=8, fig.height=6}
+results$Significance <- ifelse(results$adj.P.Val < 0.05,
+                               "FDR < 0.05", "Not significant")
+
+ggplot(results, aes(x = logFC, y = -log10(P.Value), colour = Significance)) +
+  geom_point(alpha = 0.6, size = 1) +
+  scale_colour_manual(values = c("Not significant" = "grey60",
+                                 "FDR < 0.05" = "red")) +
+  geom_hline(yintercept = -log10(0.05 / n_genes), linetype = "dashed") +
+  geom_vline(xintercept = 0, linetype = "dotted") +
+  labs(title = "Differential expression in AnCg: Major Depression versus Control",
+       x = "log2 fold change", y = "-log10(p-value)", colour = "Significance",
+       caption = paste0("Dashed line: Bonferroni threshold (p = 0.05 / ",
+                        n_genes, ")")) +
+  theme_bw()
+```
+
+## 3.5 Conclusion
+
+In the AnCg (n = 48), 19486 genes passed the expression filter and were tested for differential expression between Major Depression and Control, adjusted for sex, age and PMI. Without correction 1539 genes have p < 0.05, whereas about 974 are expected by chance alone. After BH correction 0 genes have FDR < 0.05 (Bonferroni: 0). No gene reaches FDR < 0.05, so there is no evidence of differential expression between Major Depression and Control in the AnCg after multiple testing correction. This does not prove that there are no differences, because the power to detect small effects with this sample size is limited. The result is consistent with Part 1, where diagnosis did not separate the samples in the PCA or heatmap.
+
+**Limitations:** The sample size is small (48 samples, of which few are women), so only large effects can be detected. This is an exploratory analysis of one brain region: FDR control accepts a small proportion of false positives among the selected genes, and the results should be validated in an independent dataset. The model assumes a linear effect of age and PMI on expression.
+
+# Part 4: Machine learning application
+
+## 4.1 Setup and strategy
+
+**Outcome and task:** Multi-class classification of brain region (AnCg, DLPFC, nAcc) from log2 CPM gene expression. In Part 1, brain region was the main driver of expression variation, whereas diagnosis showed no clear separation in Part 1 or Part 3.
+
+**Approach:**
+- Donor-grouped 80/20 split so samples from the same donor never appear in both train and test sets.
+- Top 100 most variable genes selected on the training set only, with z-score scaling fitted on the training set for logistic regression.
+- Three model types compared: Multinomial Logistic Regression (linear baseline), Decision Tree (`rpart`), and Random Forest (`randomForest`), plus reduced 10-gene models for Multinomial Logistic Regression and Random Forest.
+
+## 4.2 Data preparation
+
+### 4.2.1 Train and test split by donor
+
+```{r}
+# Check alignment with preprocessed data from Part 1
 stopifnot(identical(colnames(logcpm), rownames(meta)))
 
-saveRDS(
-  list(
-    expr = logcpm,
-    meta = meta
-  ),
-  "processed/preprocessed.rds"
-)
-#file name of the preprocessed data: preprocessed.rds
-
-#next part: powerpoint step 2 = perform a statistical test on the data and draw a conclusion 
-#we make a multivariable test 
-
-
-#next part: powerpoint step 3
-#step 1: performing a statistical test: we are going to perform a test on the control vs the Major depression in the AnCg
-# => we have to divide the data and filter out the data from Major depression
-# Select samples
-
-
-
-
-
-
-
-
-
-
-
-#next part: powerpoint step 4 => machine learning 
-#step 1: loading the needed packages
-install.packages(c("caret", "rpart", "randomForest"))
-library(caret)
-library(rpart)
-library(randomForest)
-library(tidyverse)
-set.seed(42)
-# Create results folder if it does not exist
-dir.create("results", showWarnings = FALSE)
-
-#step 2: loading the data 
-obj <- readRDS("processed/preprocessed.rds")
-expr <- obj$expr
-meta <- obj$meta
-stopifnot(identical(colnames(expr), rownames(meta)))
-table(meta$brain_region)
-
-#step3: splitting the donorsamples
-# it is important to keep the multiple brain regions of 1 person together while testing
+# Keep samples from the same donor together
 donor_info <- meta %>%
   distinct(donor_id, diagnosis)
 stopifnot(nrow(donor_info) == n_distinct(meta$donor_id))
@@ -210,353 +617,351 @@ train_donors <- donor_info$donor_id[train_index]
 train_samples <- rownames(meta)[meta$donor_id %in% train_donors]
 test_samples  <- rownames(meta)[!meta$donor_id %in% train_donors]
 
-length(train_samples)   
-length(test_samples)    
+stopifnot(length(intersect(meta[train_samples, "donor_id"],
+                           meta[test_samples, "donor_id"])) == 0)
 
+length(train_samples)
+length(test_samples)
+```
 
+### 4.2.2 Feature selection and scaling
 
-#step 4: select genexpression
-# Training data
-train_x <- t(expr[, train_samples, drop = FALSE])
+```{r, fig.width=9, fig.height=4.5}
+# Transpose matrices (rows = samples, columns = genes)
+train_x_all <- t(logcpm[, train_samples, drop = FALSE])
+test_x_all  <- t(logcpm[, test_samples, drop = FALSE])
 
-# Test data
-test_x <- t(expr[, test_samples, drop = FALSE])
+# Select top 100 and top 10 variable genes on the training set only
+gene_variance_ml <- apply(train_x_all, 2, var)
+gene_variance_ml <- gene_variance_ml[is.finite(gene_variance_ml)]
 
-# Select the 100 most variable genes
-gene_variance <- apply(train_x, 2, var)
+top_genes_100 <- names(sort(gene_variance_ml, decreasing = TRUE))[1:100]
+top_genes_10  <- top_genes_100[1:10]
 
-gene_variance <- gene_variance[
-  is.finite(gene_variance)
-]
-
-top_genes <- names(
-  sort(gene_variance, decreasing = TRUE)
-)[1:min(100, length(gene_variance))]
-
-# Keep only selected genes
-train_x <- train_x[, top_genes, drop = FALSE]
-test_x <- test_x[, top_genes, drop = FALSE]
-
-# Add brain_region as outcome variable
-train_data <- data.frame(
-  brain_region = meta[train_samples, "brain_region"],
-  train_x,
+train_data_100 <- data.frame(
+  brain_region = factor(meta[train_samples, "brain_region"],
+                        levels = levels(meta$brain_region)),
+  train_x_all[, top_genes_100, drop = FALSE],
   check.names = FALSE
 )
 
-test_data <- data.frame(
-  brain_region = meta[test_samples, "brain_region"],
-  test_x,
+test_data_100 <- data.frame(
+  brain_region = factor(meta[test_samples, "brain_region"],
+                        levels = levels(meta$brain_region)),
+  test_x_all[, top_genes_100, drop = FALSE],
   check.names = FALSE
 )
 
-# Make sure brain_region has the same factor levels
-train_data$brain_region <- factor(
-  train_data$brain_region,
-  levels = levels(meta$brain_region)
+# Evaluate feature distributions and standardize using training mean and SD
+train_means <- colMeans(train_x_all[, top_genes_100, drop = FALSE])
+train_sds   <- apply(train_x_all[, top_genes_100, drop = FALSE], 2, sd)
+summary(data.frame(mean = train_means, sd = train_sds))
+
+train_x_100_scaled <- scale(train_x_all[, top_genes_100, drop = FALSE],
+                            center = train_means, scale = train_sds)
+test_x_100_scaled  <- scale(test_x_all[, top_genes_100, drop = FALSE],
+                            center = train_means, scale = train_sds)
+
+train_data_100_scaled <- data.frame(
+  brain_region = train_data_100$brain_region,
+  train_x_100_scaled,
+  check.names = FALSE
 )
 
-test_data$brain_region <- factor(
-  test_data$brain_region,
-  levels = levels(meta$brain_region)
+test_data_100_scaled <- data.frame(
+  brain_region = test_data_100$brain_region,
+  test_x_100_scaled,
+  check.names = FALSE
 )
 
-# Check distribution
-table(train_data$brain_region)
-table(test_data$brain_region)
+train_data_10_scaled <- data.frame(
+  brain_region = train_data_100$brain_region,
+  train_x_100_scaled[, top_genes_10, drop = FALSE],
+  check.names = FALSE
+)
 
+test_data_10_scaled <- data.frame(
+  brain_region = test_data_100$brain_region,
+  test_x_100_scaled[, top_genes_10, drop = FALSE],
+  check.names = FALSE
+)
 
+# Compare distributions before and after scaling for the first 20 genes
+dist_before <- as.data.frame(train_data_100[, top_genes_100[1:20]]) %>%
+  pivot_longer(everything(), names_to = "Gene", values_to = "Value") %>%
+  mutate(Stage = "Before scaling (log2 CPM)")
 
-#step 5: model 1: decision tree
-if (!requireNamespace("BiocManager", quietly = TRUE)) {
-  install.packages("BiocManager")
-}
+dist_after <- as.data.frame(train_data_100_scaled[, top_genes_100[1:20]]) %>%
+  pivot_longer(everything(), names_to = "Gene", values_to = "Value") %>%
+  mutate(Stage = "After z-score scaling")
 
-BiocManager::install("org.Hs.eg.db", force = TRUE)
+bind_rows(dist_before, dist_after) %>%
+  mutate(Stage = factor(Stage, levels = c("Before scaling (log2 CPM)",
+                                          "After z-score scaling"))) %>%
+  ggplot(aes(x = Gene, y = Value)) +
+  geom_boxplot(fill = "steelblue", alpha = 0.7, outlier.size = 0.8) +
+  facet_wrap(~ Stage, scales = "free_y", ncol = 1) +
+  labs(title = "Feature distributions before and after scaling (top 20 genes)",
+       x = "Gene (Ensembl ID)", y = "Value") +
+  theme_bw() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1, size = 7))
+```
 
-library(org.Hs.eg.db)
-library(AnnotationDbi)
+Gene expression levels vary across transcripts before scaling; z-score standardization centers each feature at 0 with unit variance on the training data.
 
+```{r, message=FALSE, warning=FALSE}
+# Map Ensembl IDs to gene symbols for readable model summaries and plots
 gene_mapping <- AnnotationDbi::select(
   org.Hs.eg.db,
-  keys = gsub("\\..*$", "", rownames(logcpm)),
+  keys = unique(gsub("\\..*$", "", rownames(logcpm))),
   columns = "SYMBOL",
   keytype = "ENSEMBL"
 )
+gene_mapping <- gene_mapping[!duplicated(gene_mapping$ENSEMBL), ]
 
-head(gene_mapping)
+map_to_symbol <- function(ensg_ids) {
+  clean_ids <- gsub("\\..*$", "", ensg_ids)
+  syms <- gene_mapping$SYMBOL[match(clean_ids, gene_mapping$ENSEMBL)]
+  ifelse(is.na(syms) | syms == "", ensg_ids, syms)
+}
+```
 
+## 4.3 Models and parameters
 
-# Train decision tree
-tree_model <- rpart(
+### 4.3.1 Multinomial logistic regression
+
+```{r}
+set.seed(42)
+lr_model_100 <- multinom(
   brain_region ~ .,
-  data = train_data,
-  method = "class",
-  control = rpart.control(
-    cp = 0.01,
-    minsplit = 10
-  )
+  data = train_data_100_scaled,
+  decay = 0.1,
+  MaxNWts = 5000,
+  trace = FALSE
 )
 
-# Inspect model
+lr_coefs_100 <- coef(lr_model_100)
+lr_importance_100 <- sort(apply(abs(lr_coefs_100[, -1, drop = FALSE]), 2, max),
+                          decreasing = TRUE)
+data.frame(
+  Ensembl_ID = names(lr_importance_100)[1:10],
+  Symbol = map_to_symbol(names(lr_importance_100)[1:10]),
+  Max_Abs_Coef = round(lr_importance_100[1:10], 3),
+  row.names = NULL
+)
+
+set.seed(42)
+lr_model_10 <- multinom(
+  brain_region ~ .,
+  data = train_data_10_scaled,
+  decay = 0.1,
+  trace = FALSE
+)
+```
+
+With standardized predictors, larger absolute coefficients indicate stronger linear log-odds separation between brain regions.
+
+### 4.3.2 Decision tree
+
+```{r, fig.width=10, fig.height=6}
+set.seed(42)
+tree_model <- rpart(
+  brain_region ~ .,
+  data = train_data_100,
+  method = "class",
+  control = rpart.control(cp = 0.01, minsplit = 10)
+)
+
 print(tree_model)
 printcp(tree_model)
 
-# Predict brain_region in test data
-tree_predictions <- predict(
-  tree_model,
-  newdata = test_data,
-  type = "class"
-)
-
-# Evaluate model
-tree_results <- confusionMatrix(
-  tree_predictions,
-  test_data$brain_region
-)
-
-tree_results
-#visualize the decision tree
-# Create a copy of the decision tree
 tree_model_named <- tree_model
-
-# Match ENSG identifiers with gene symbols
-idx <- match(
-  tree_model_named$frame$var,
-  gene_mapping$ENSEMBL
+is_gene_node <- tree_model_named$frame$var != "<leaf>"
+tree_model_named$frame$var[is_gene_node] <- map_to_symbol(
+  tree_model_named$frame$var[is_gene_node]
 )
 
-valid <- !is.na(idx) & !is.na(gene_mapping$SYMBOL[idx])
+rpart.plot(
+  tree_model_named,
+  type = 2,
+  extra = 104,
+  fallen.leaves = TRUE,
+  main = "Decision tree for brain region classification"
+)
+```
 
-# Replace ENSG identifiers with gene names
-tree_model_named$frame$var[valid] <- gene_mapping$SYMBOL[idx[valid]]
+The tree first separates nAcc from the cortical regions (AnCg and DLPFC) and then distinguishes AnCg from DLPFC, matching the main structure seen in the PCA.
 
-# Save the decision tree with gene names
-png("results/decision_tree_named.png",
-    width = 2000, height = 1500, res = 200)
+### 4.3.3 Random forest
 
-rpart.plot(tree_model_named,
-           type = 2,
-           extra = 104,
-           fallen.leaves = TRUE,
-           main = "Decision Tree for Brain Region Prediction")
-
-dev.off()
-
-#step 6: model 2: random forest
-# Train Random Forest
-rf_model <- randomForest(
+```{r}
+set.seed(42)
+rf_model_100 <- randomForest(
   brain_region ~ .,
-  data = train_data,
+  data = train_data_100,
   ntree = 500,
   importance = TRUE
 )
 
-# Inspect model
-print(rf_model)
+print(rf_model_100)
+rf_model_100$mtry
+round(rf_model_100$err.rate[rf_model_100$ntree, "OOB"], 4)
 
-# Predict brain_region in test data
-rf_predictions <- predict(
-  rf_model,
-  newdata = test_data,
-  type = "class"
+train_data_10 <- train_data_100[, c("brain_region", top_genes_10)]
+test_data_10  <- test_data_100[, c("brain_region", top_genes_10)]
+
+set.seed(42)
+rf_model_10 <- randomForest(
+  brain_region ~ .,
+  data = train_data_10,
+  ntree = 500,
+  importance = TRUE
 )
+print(rf_model_10)
+```
 
-# Evaluate model
-rf_results <- confusionMatrix(
-  rf_predictions,
-  test_data$brain_region
-)
+With 500 trees, the 100-gene Random Forest uses `mtry = 10` and achieves a low out-of-bag (OOB) error rate, whereas the 10-gene model uses `mtry = 3`.
 
-rf_results
-#visualizing the most important genes
-# Plot variable importance
-varImpPlot(
-  rf_model,
-  n.var = 15,
-  main = "Top 15 Most Important Genes"
-)
+## 4.4 Evaluation
 
-# Extract gene IDs from the Random Forest model
-gene_ids <- rownames(importance(rf_model))
+```{r}
+pred_lr_100   <- predict(lr_model_100, newdata = test_data_100_scaled)
+pred_lr_10    <- predict(lr_model_10, newdata = test_data_10_scaled)
+pred_tree_100 <- predict(tree_model, newdata = test_data_100, type = "class")
+pred_rf_100   <- predict(rf_model_100, newdata = test_data_100, type = "class")
+pred_rf_10    <- predict(rf_model_10, newdata = test_data_10, type = "class")
 
-# Match Ensembl IDs with gene symbols
-idx <- match(
-  gsub("\\..*$", "", gene_ids),
-  gene_mapping$ENSEMBL
-)
+cm_lr_100   <- confusionMatrix(pred_lr_100, test_data_100$brain_region)
+cm_lr_10    <- confusionMatrix(pred_lr_10, test_data_10$brain_region)
+cm_tree_100 <- confusionMatrix(pred_tree_100, test_data_100$brain_region)
+cm_rf_100   <- confusionMatrix(pred_rf_100, test_data_100$brain_region)
+cm_rf_10    <- confusionMatrix(pred_rf_10, test_data_10$brain_region)
 
-# Convert ENSG IDs to gene names
-gene_symbols <- gene_mapping$SYMBOL[idx]
-
-# Keep original ENSG ID if no symbol is available
-gene_symbols[is.na(gene_symbols) | gene_symbols == ""] <-
-  gene_ids[is.na(gene_symbols) | gene_symbols == ""]
-
-# Replace rownames in the importance matrix
-rownames(rf_model$importance) <- gene_symbols
-
-# Plot with gene names
-varImpPlot(
-  rf_model,
-  n.var = 15,
-  main = "Top 15 Most Important Genes"
-)
-
-#step 7: comparing the two models 
-# Accuracy
-tree_accuracy <- tree_results$overall["Accuracy"]
-rf_accuracy <- rf_results$overall["Accuracy"]
-
-# Balanced accuracy
-tree_balanced <- mean(
-  tree_results$byClass[, "Balanced Accuracy"],
-  na.rm = TRUE
-)
-
-rf_balanced <- mean(
-  rf_results$byClass[, "Balanced Accuracy"],
-  na.rm = TRUE
-)
-
-# Comparison table
-comparison <- data.frame(
-  Model = c("Decision Tree", "Random Forest"),
-  Accuracy = c(tree_accuracy, rf_accuracy),
-  Balanced_Accuracy = c(tree_balanced, rf_balanced)
-)
-
-print(comparison)
-
-
-#step 8: visualisation
-#A. Confusion matrix van Random Forest
-confusion_df <- as.data.frame(
-  rf_results$table
-)
-
-ggplot(
-  confusion_df,
-  aes(
-    x = Reference,
-    y = Prediction,
-    fill = Freq
+extract_metrics <- function(cm, model_name, n_features) {
+  data.frame(
+    Model = model_name,
+    Features = n_features,
+    Accuracy = round(as.numeric(cm$overall["Accuracy"]), 3),
+    CI_Lower = round(as.numeric(cm$overall["AccuracyLower"]), 3),
+    CI_Upper = round(as.numeric(cm$overall["AccuracyUpper"]), 3),
+    Kappa = round(as.numeric(cm$overall["Kappa"]), 3),
+    Balanced_Accuracy = round(mean(cm$byClass[, "Balanced Accuracy"], na.rm = TRUE), 3)
   )
-) +
-  geom_tile(color = "white") +
-  geom_text(aes(label = Freq), size = 5) +
-  scale_fill_gradient(low = "white", high = "steelblue") +
-  labs(
-    title = "Random Forest - Brain Region Confusion Matrix",
-    x = "Actual brain region",
-    y = "Predicted brain region"
-  ) +
-  theme_minimal()
+}
 
-#B. Most important genes due to Random Forest
-varImpPlot(
-  rf_model,
-  n.var = 15,
-  main = "Top 15 important genes"
+comparison_table <- bind_rows(
+  extract_metrics(cm_lr_100,   "Multinomial LR (100 genes)", 100),
+  extract_metrics(cm_lr_10,    "Multinomial LR (10 genes)", 10),
+  extract_metrics(cm_tree_100, "Decision Tree (100 genes)", 100),
+  extract_metrics(cm_rf_100,   "Random Forest (100 genes)", 100),
+  extract_metrics(cm_rf_10,    "Random Forest (10 genes)", 10)
 )
 
-#C. comparison of the 2
-comparison_long <- comparison %>%
+comparison_table
+round(cm_rf_100$byClass[, c("Sensitivity", "Specificity", "Balanced Accuracy")], 3)
+```
+
+The performance of the different machine learning models was generally high. The Random Forest model using 100 genes achieved the best performance, with an accuracy of 0.957 and a balanced accuracy of 0.968. The Multinomial Logistic Regression and Decision Tree models using 100 genes showed similar results, both achieving an accuracy of 0.935. Models using only 10 genes generally performed less well, with the Random Forest model showing the lowest accuracy (0.826). Overall, using 100 genes resulted in better classification performance than using 10 genes across both model types.
+
+## 4.5 Visualization
+
+### 4.5.1 Model performance comparison
+
+```{r, fig.width=9, fig.height=5}
+comparison_long <- comparison_table %>%
+  dplyr::select(Model, Accuracy, Balanced_Accuracy, Kappa) %>%
   pivot_longer(
-    cols = c(Accuracy, Balanced_Accuracy),
+    cols = c(Accuracy, Balanced_Accuracy, Kappa),
     names_to = "Metric",
     values_to = "Value"
+  ) %>%
+  mutate(
+    Metric = recode(Metric,
+                    "Balanced_Accuracy" = "Balanced Accuracy",
+                    "Accuracy" = "Accuracy",
+                    "Kappa" = "Cohen's Kappa"),
+    Model = factor(Model, levels = rev(comparison_table$Model))
   )
 
-ggplot(
-  comparison_long,
-  aes(x = Model, y = Value, fill = Metric)
-) +
-  geom_col(position = "dodge") +
+ggplot(comparison_long, aes(x = Model, y = Value, fill = Metric)) +
+  geom_col(position = position_dodge(width = 0.75), width = 0.68) +
+  geom_text(aes(label = sprintf("%.2f", Value)),
+            position = position_dodge(width = 0.75),
+            hjust = -0.15, size = 3) +
+  coord_flip(ylim = c(0, 1.12)) +
+  scale_fill_brewer(palette = "Set2") +
   labs(
-    title = "Comparison of classification models",
-    x = "Model",
-    y = "Performance"
+    title = "Test set performance across models and feature sets",
+    x = NULL, y = "Score", fill = "Metric"
   ) +
-  theme_minimal()
+  theme_bw() +
+  theme(legend.position = "top")
+```
 
+This grouped bar chart compares overall accuracy, mean balanced accuracy and Cohen's Kappa across all five models on the test set. It confirms that ensemble and regularized linear models outperform the single decision tree, and that reducing from 100 to 10 genes causes only a modest drop in test performance.
 
-#step9: save the data
-# Save models
-saveRDS(tree_model, "results/decision_tree.rds")
-saveRDS(rf_model, "results/random_forest.rds")
+### 4.5.2 Confusion matrices
 
-# Save comparison
-write.csv(
-  comparison,
-  "results/model_comparison.csv",
-  row.names = FALSE
+```{r, fig.width=10, fig.height=4}
+cm_all_df <- bind_rows(
+  as.data.frame(cm_lr_100$table)   %>% mutate(Model = "Multinomial LR (100 genes)"),
+  as.data.frame(cm_tree_100$table) %>% mutate(Model = "Decision Tree (100 genes)"),
+  as.data.frame(cm_rf_100$table)   %>% mutate(Model = "Random Forest (100 genes)")
 )
 
-# Save variable importance
-importance_genes <- as.data.frame(
-  importance(rf_model)
-)
+ggplot(cm_all_df, aes(x = Reference, y = Prediction, fill = Freq)) +
+  geom_tile(color = "white", linewidth = 0.8) +
+  geom_text(aes(label = Freq), size = 4.5, fontface = "bold") +
+  scale_fill_gradient(low = "#F7FBFF", high = "steelblue") +
+  facet_wrap(~ Model, ncol = 3) +
+  labs(
+    title = "Confusion matrices on the test set (100-gene models)",
+    x = "Actual brain region", y = "Predicted brain region", fill = "Count"
+  ) +
+  theme_bw() +
+  theme(panel.grid = element_blank())
+```
 
-importance_genes$gene_id <- rownames(importance_genes)
+These heatmaps show predicted versus actual brain regions for the three 100-gene models on the test set. Across all three models, nAcc is predicted with almost no errors, while remaining misclassifications occur mainly between the two cortical regions (AnCg and DLPFC), reflecting their greater transcriptional similarity.
 
-write.csv(
-  importance_genes,
-  "results/gene_importance.csv",
-  row.names = FALSE
-)
+### 4.5.3 Top important genes in Random Forest
 
-#step10: inspect modelparameters and discuss the results 
-#testing the parameters of the decision tree
-print(tree_model)
-printcp(tree_model)
-plotcp(tree_model)
-tree_model$variable.importance
-sort(
-  tree_model$variable.importance,
-  decreasing = TRUE
-)
+```{r, fig.width=8, fig.height=5.5}
+rf_imp_df <- as.data.frame(importance(rf_model_100))
+rf_imp_df$Ensembl_ID <- rownames(rf_imp_df)
+rf_imp_df$Symbol <- map_to_symbol(rf_imp_df$Ensembl_ID)
 
-# Tabel 1: algemene prestaties
-tree_results$overall[c("Accuracy","AccuracyLower","AccuracyUpper","AccuracyNull","Kappa")]
-rf_results$overall[c("Accuracy","AccuracyLower","AccuracyUpper","AccuracyNull","Kappa")]
+top15_rf <- rf_imp_df %>%
+  arrange(desc(MeanDecreaseAccuracy)) %>%
+  slice_head(n = 15) %>%
+  mutate(Label = ifelse(Symbol == Ensembl_ID,
+                        Ensembl_ID,
+                        paste0(Symbol, " (", Ensembl_ID, ")")))
 
-# Tabel 2: prestaties per regio
-round(tree_results$byClass[, c("Sensitivity","Specificity","Pos Pred Value",
-                               "Neg Pred Value","Balanced Accuracy")], 3)
-round(rf_results$byClass[, c("Sensitivity","Specificity","Pos Pred Value",
-                             "Neg Pred Value","Balanced Accuracy")], 3)
+ggplot(top15_rf, aes(x = reorder(Label, MeanDecreaseAccuracy),
+                     y = MeanDecreaseAccuracy)) +
+  geom_col(fill = "steelblue", width = 0.7) +
+  coord_flip() +
+  labs(
+    title = "Top 15 most important genes in Random Forest (100 genes)",
+    x = NULL, y = "Mean Decrease in Accuracy"
+  ) +
+  theme_bw()
+```
 
-# Tabel 3: modelparameters
-printcp(tree_model)                          # relatieve fout en xerror
-rf_model$mtry                                # gebruikte mtry
-rf_model$err.rate[rf_model$ntree, "OOB"]     # OOB-fout van de random forest
+This bar chart ranks the 15 genes with the largest mean decrease in classification accuracy when permuted in the 100-gene Random Forest. Higher values indicate genes whose expression contributes more strongly to separating the brain regions, led by genes such as PENK and SLC30A3.
 
+```{r}
+dir.create("results", showWarnings = FALSE)
+saveRDS(lr_model_100, "results/multinom_lr_100.rds")
+saveRDS(tree_model,   "results/decision_tree_100.rds")
+saveRDS(rf_model_100, "results/random_forest_100.rds")
+write.csv(comparison_table, "results/model_comparison.csv", row.names = FALSE)
+write.csv(rf_imp_df, "results/gene_importance.csv", row.names = FALSE)
+```
 
-#testing the parameters of the random forest
-print(rf_model)
-importance(rf_model)
-importance_values <- importance(rf_model)
+## 4.6 Conclusion
 
+Using a donor-grouped 80/20 split, brain region (AnCg, DLPFC, nAcc) is predicted with high accuracy on the test set. Random Forest (100 genes) performs best overall, with nAcc separated almost without error and occasional confusion between the two cortical regions (AnCg and DLPFC). The 10-gene models still classify well, showing that a small set of variable genes carries strong signal.
 
-importance_values[
-  order(importance_values[, "MeanDecreaseAccuracy"],
-        decreasing = TRUE),
-]
-varImpPlot(
-  rf_model,
-  n.var = 15,
-  main = "Top 15 Most Important Genes"
-)
-print(rf_results)
-
-
-#compare decision tree and random forest
-print(comparison)
-
-
-
-
-
-
-
+**Limitations:** Variance filtering on the training set is unsupervised (so sex-linked genes with high variance can also appear), and the test set is relatively small, so external validation would strengthen generalizability.
