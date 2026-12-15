@@ -898,7 +898,7 @@ ggplot(comparison_long, aes(x = Model, y = Value, fill = Metric)) +
   theme(legend.position = "top")
 ```
 
-This grouped bar chart compares overall accuracy, mean balanced accuracy and Cohen's Kappa across all five models on the test set. It confirms that ensemble and regularized linear models outperform the single decision tree, and that reducing from 100 to 10 genes causes only a modest drop in test performance.
+It shows that the three 100-gene models perform similarly, and that reducing from 100 to 10 genes lowers test performance, most clearly for Random Forest.
 
 ### 4.5.2 Confusion matrices
 
@@ -922,7 +922,7 @@ ggplot(cm_all_df, aes(x = Reference, y = Prediction, fill = Freq)) +
   theme(panel.grid = element_blank())
 ```
 
-These heatmaps show predicted versus actual brain regions for the three 100-gene models on the test set. Across all three models, nAcc is predicted with almost no errors, while remaining misclassifications occur mainly between the two cortical regions (AnCg and DLPFC), reflecting their greater transcriptional similarity.
+Across all three models, nAcc is predicted without errors, while the remaining misclassifications occur only between the two cortical regions (AnCg and DLPFC), reflecting their greater transcriptional similarity.
 
 ### 4.5.3 Top important genes in Random Forest
 
@@ -949,7 +949,7 @@ ggplot(top15_rf, aes(x = reorder(Label, MeanDecreaseAccuracy),
   theme_bw()
 ```
 
-This bar chart ranks the 15 genes with the largest mean decrease in classification accuracy when permuted in the 100-gene Random Forest. Higher values indicate genes whose expression contributes more strongly to separating the brain regions, led by genes such as PENK and SLC30A3.
+This bar chart ranks the 15 genes with the largest mean decrease in classification accuracy when permuted in the 100-gene Random Forest. Higher values indicate genes whose expression contributes more strongly to separating the brain regions, led by genes such as ONECUT2 en SLC17A6.
 
 ```{r}
 dir.create("results", showWarnings = FALSE)
